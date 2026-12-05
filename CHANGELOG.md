@@ -8,6 +8,8 @@ Entries prior to 2026-09-19 are back-filled from GitHub Release notes (RT #1484)
 
 ## [Unreleased]
 
+## [3.9.1] - 2026-12-05
+
 ### Fixed
 
 - `desk_inbox` and `desk_shipped` read an empty Desk result as an empty list, not "unparseable result": FastMCP sends an empty list as no content, so a quiet weekend no longer marks the inbox section partial. A flagged empty result is still an error (a2400).
