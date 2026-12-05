@@ -24,3 +24,17 @@ echoing the request back echoes nothing secret. The reply itself is Trentina's
 own alert acknowledgement. The snippet is capped at 200 characters, and the URL
 beside it is already reduced to scheme, host and endpoint.
 """
+
+[[findings]]
+agent = "performance"
+category = "performance"
+file = "src/mcp_metsuke_crunchtools/sweep/collectors.py"
+evidence = "released = await _desk_read(gw, section, opts.backend, \"desk_release\", {\"all\": True})"
+status = "not-a-bug"
+reason = """
+The read is already bounded on the Desk side: `release --all` returns at most
+the newest 200 leases (LEASES_LISTED in the Desk's releases.py), whatever the
+history holds, and the Desk's release tool takes no date or page argument to
+narrow it further. One capped read per weekly sweep is the cheapest shape it
+offers; the lookback filter then runs over those 200 in memory.
+"""
