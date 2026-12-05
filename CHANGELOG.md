@@ -8,6 +8,10 @@ Entries prior to 2026-09-19 are back-filled from GitHub Release notes (RT #1484)
 
 ## [Unreleased]
 
+### Fixed
+
+- `desk_inbox` and `desk_shipped` read an empty Desk result as an empty list, not "unparseable result": FastMCP sends an empty list as no content, so a quiet weekend no longer marks the inbox section partial. A flagged empty result is still an error (a2400).
+
 ## [3.9.0] - 2026-12-05
 
 ### Added
@@ -16,7 +20,7 @@ Entries prior to 2026-09-19 are back-filled from GitHub Release notes (RT #1484)
 
 ### Deprecated
 
-- `ashigaru_issue` and `crunchtools_releases` read record issues Ashigaru no longer writes. They stay registered so a stored definition naming them still validates; remove them once no definition does (a2383).
+- `ashigaru_issue` and `crunchtools_releases` read record issues Ashigaru no longer writes. They stay registered so a stored definition naming them still validates; they are removed in 4.0.0 (a2383).
 
 ### Changed
 

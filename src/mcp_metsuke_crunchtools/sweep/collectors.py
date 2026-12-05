@@ -1503,13 +1503,16 @@ async def _desk_read(
 ) -> tuple[Any, bool] | None:
     """One Desk tool's parsed result and its flag; None, with the error noted, when it fails.
 
-    FastMCP may wrap a list result as ``{"result": [...]}``; it is unwrapped here.
+    FastMCP may wrap a list result as ``{"result": [...]}``; it is unwrapped here. It sends
+    an empty list as no content at all, so empty text from an unflagged result reads as ``[]``.
     """
     res = await gw.call(backend, tool, args)
     if not res.ok:
         _note_error(section, tool, res)
         return None
     _count_ok(section)
+    if not res.text.strip() and not res.flagged:
+        return [], False
     try:
         payload = res.json()
     except ValueError:
