@@ -527,6 +527,21 @@ class TestDeskInbox:
         gw = _desk(desk_status=BOARD, desk_list={"result": [_item("a2384", "triage")]})
         assert _sweep(self.STEP, gw)["stats"]["triage"] == 1
 
+    def test_empty_results_are_empty_lists(self) -> None:
+        # FastMCP sends an empty list as no content blocks: 0 chars through Trentina.
+        gw = _desk(desk_status=GatewayResult(text=""), desk_list=GatewayResult(text=" \n"))
+        section = _sweep(self.STEP, gw)
+        assert section["status"] == "ok"
+        assert section["errors"] == []
+        assert (section["stats"]["needs_you"], section["stats"]["triage"]) == (0, 0)
+        assert section["records"] == []
+
+    def test_an_empty_flagged_result_is_still_an_error(self) -> None:
+        gw = _desk(desk_status=BOARD, desk_list=GatewayResult(text="", flagged=True))
+        section = _sweep(self.STEP, gw)
+        assert section["status"] == "partial"
+        assert section["errors"] == ["desk_list: unparseable result (0 chars)"]
+
     def test_desk_unreachable_is_an_error_section(self) -> None:
         down = GatewayResult(text="", error="unknown tool ashigaru__desk_status")
         gw = _desk(desk_status=down, desk_list=GatewayResult(text="", error="unknown tool"))
@@ -603,3 +618,11 @@ class TestDeskShipped:
         assert section["status"] == "partial"
         assert "html" not in section["errors"][0]
         assert section["stats"]["done"] == 2
+
+    def test_empty_releases_and_done_lists_are_ok(self) -> None:
+        gw = _desk(desk_release=GatewayResult(text=""), desk_list=GatewayResult(text=""))
+        section = _sweep(self.STEP, gw)
+        assert section["status"] == "ok"
+        assert section["errors"] == []
+        assert (section["stats"]["releases"], section["stats"]["done"]) == (0, 0)
+        assert "container_list_tool" not in [c[1] for c in gw.calls]
