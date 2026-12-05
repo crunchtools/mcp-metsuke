@@ -132,6 +132,12 @@ RECORD_ISSUE_PAGE = 10
 PUBLISHED_PART = "Published in the last seven days"
 VERSION_LABELS = ("org.opencontainers.image.version", "version")
 
+# Ashigaru Desk
+DESK_URL = "https://ashigaru.crunchtools.com"
+MAX_DESK_RECORDS = 100
+# Done items are listed newest first, by creation; the Desk serves at most 1000 a page.
+DESK_DONE_PAGE = 1000
+
 
 def _section(collector: str) -> dict[str, Any]:
     return {"collector": collector, "status": "ok", "errors": [], "stats": {}, "records": []}
@@ -1468,6 +1474,258 @@ async def crunchtools_releases(
     return _finish(section)
 
 
+# --- Ashigaru Desk -------------------------------------------------------
+#
+# The Desk replaced the record issues as Ashigaru's system of record. Its hosted
+# MCP is read through Trentina like any other backend; the identity behind it
+# needs only to read (a `ci` role does).
+
+
+class DeskOptions(BaseModel, extra="forbid"):
+    """Options shared by the desk_inbox and desk_shipped collectors."""
+
+    backend: str = Field(default="ashigaru", min_length=1, max_length=MAX_BACKEND_NAME)
+    desk_url: str = Field(
+        default=DESK_URL, min_length=8, max_length=200, pattern=r"^https://[^\s]+[^/\s]$"
+    )
+
+
+class DeskShippedOptions(DeskOptions, extra="forbid"):
+    """Options for the desk_shipped collector."""
+
+    lookback_days: int = Field(default=DEFAULT_LOOKBACK_DAYS, ge=1, le=MAX_LOOKBACK_DAYS)
+    # None skips the join with what lotor runs.
+    podman_backend: str | None = Field(default="podman", min_length=1, max_length=MAX_BACKEND_NAME)
+
+
+async def _desk_read(
+    gw: Gateway, section: dict[str, Any], backend: str, tool: str, args: dict[str, Any]
+) -> tuple[Any, bool] | None:
+    """One Desk tool's parsed result and its flag; None, with the error noted, when it fails.
+
+    FastMCP may wrap a list result as ``{"result": [...]}``; it is unwrapped here.
+    """
+    res = await gw.call(backend, tool, args)
+    if not res.ok:
+        _note_error(section, tool, res)
+        return None
+    _count_ok(section)
+    try:
+        payload = res.json()
+    except ValueError:
+        _note_error(section, tool, _bad_json(res))
+        return None
+    if isinstance(payload, dict) and set(payload) == {"result"}:
+        payload = payload["result"]
+    return payload, res.flagged
+
+
+def _desk_time(value: Any) -> datetime | None:
+    """A Desk timestamp (ISO-8601, ``Z``) as an aware datetime, or None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _pr_url(pr: Any) -> str | None:
+    """``owner/repo#N`` as its GitHub pull request link."""
+    if not isinstance(pr, str) or "#" not in pr:
+        return None
+    repo, _, number = pr.rpartition("#")
+    return f"https://github.com/{repo}/pull/{number}" if number.isdigit() and "/" in repo else None
+
+
+def _item_url(desk_url: str, item_id: Any) -> str | None:
+    return f"{desk_url}/ui/items/{item_id}" if isinstance(item_id, str) and item_id else None
+
+
+def _desk_item(item: dict[str, Any], desk_url: str, flagged: bool) -> dict[str, Any]:
+    """The fields of a Desk item a report reads; the task, free text, withheld when flagged."""
+    return {
+        "id": item.get("id"),
+        "url": _item_url(desk_url, item.get("id")),
+        "kind": item.get("kind"),
+        "repo": item.get("repo"),
+        "pr": item.get("pr"),
+        "pr_url": _pr_url(item.get("pr")),
+        "mode": item.get("mode"),
+        "state": item.get("state"),
+        "size": item.get("size"),
+        "parent": item.get("parent"),
+        "created": item.get("created_at"),
+        "closed": item.get("closed_at"),
+        "task": None if flagged else item.get("task"),
+    }
+
+
+async def desk_inbox(
+    gw: Gateway, _window: Window, _now: datetime, options: dict[str, Any]
+) -> dict[str, Any]:
+    """What waits on the user at the Desk: every NEEDS YOU row, then each item held in triage.
+
+    ``needs_you`` records carry the row's ``why`` (blocked, question, triage-approval,
+    outsider, ...), the work, its seat, PR and age; ``triage`` records are items not yet
+    sized and queued. The board's text (blocker, question, last word) and each task are
+    withheld when Trentina flags the result.
+    """
+    opts = DeskOptions(**options)
+    section = _section("desk_inbox")
+    board = await _desk_read(gw, section, opts.backend, "desk_status", {})
+    if board is not None:
+        payload, flagged = board
+        rows = payload.get("needs_you") if isinstance(payload, dict) else None
+        rows = [r for r in rows or [] if isinstance(r, dict)][:MAX_DESK_RECORDS]
+        section["stats"]["needs_you"] = len(rows)
+        section["stats"]["flagged"] = flagged
+        for row in rows:
+            section["records"].append(
+                {
+                    "part": "needs_you",
+                    "why": row.get("why"),
+                    "work": row.get("work"),
+                    "url": _item_url(opts.desk_url, row.get("work")),
+                    "seat": row.get("seat"),
+                    "mode": row.get("mode"),
+                    "state": row.get("state"),
+                    "blocked_on": row.get("blocked_on"),
+                    "escalated": bool(row.get("escalated")),
+                    "since": row.get("since"),
+                    "pr": row.get("pr"),
+                    "pr_url": _pr_url(row.get("pr")),
+                    "size": row.get("size"),
+                    "task": None if flagged else row.get("task"),
+                    "text": None if flagged else row.get("text"),
+                }
+            )
+    held = await _desk_read(
+        gw,
+        section,
+        opts.backend,
+        "desk_list",
+        {"filters": {"state": ["triage"], "limit": MAX_DESK_RECORDS}},
+    )
+    if held is not None:
+        items, flagged = held
+        items = [i for i in items or [] if isinstance(i, dict)] if isinstance(items, list) else []
+        section["stats"]["triage"] = len(items)
+        section["stats"]["flagged"] = section["stats"].get("flagged", False) or flagged
+        section["records"].extend(
+            {"part": "triage", **_desk_item(i, opts.desk_url, flagged)} for i in items
+        )
+    return _finish(section)
+
+
+def _merged_leases(payload: Any, start: datetime) -> list[dict[str, Any]]:
+    """Release leases that ended merged since ``start``, newest first."""
+    leases = []
+    for lease in payload if isinstance(payload, list) else []:
+        if not isinstance(lease, dict) or lease.get("ended_why") != "merged":
+            continue
+        ended = _desk_time(lease.get("ended_at"))
+        if ended is not None and ended >= start and isinstance(lease.get("repo"), str):
+            leases.append(lease)
+    return sorted(leases, key=lambda lease: lease["ended_at"], reverse=True)
+
+
+def _shipped_repos(
+    leases: list[dict[str, Any]], running: dict[str, set[str]] | None
+) -> list[dict[str, Any]]:
+    """One ``repo`` record per repository released, its newest version compared with lotor's."""
+    by_repo: dict[str, list[dict[str, Any]]] = {}
+    for lease in leases:
+        by_repo.setdefault(lease["repo"], []).append(lease)
+    records = []
+    for repo, released in by_repo.items():
+        newest = max(
+            released, key=lambda r: ops_parsers.semver(str(r.get("version"))) or (0, 0, 0, 0)
+        )
+        record: dict[str, Any] = {
+            "part": "released",
+            "kind": "repo",
+            "repo": repo,
+            "newest": newest.get("version"),
+            "url": _pr_url(newest.get("pr")),
+            "published": newest.get("ended_at"),
+            "releases": len(released),
+            "versions": [r.get("version") for r in released],
+            "ships": sorted({c for r in released for c in r.get("children") or []}),
+            "deploy": newest.get("deploy"),
+        }
+        if running is not None:
+            versions = running.get(repo.rsplit("/", 1)[-1], set())
+            record["running"] = sorted(
+                versions, key=lambda v: ops_parsers.semver(v) or (0, 0, 0, 0)
+            )
+            record["status"] = _deploy_status(str(newest.get("version")), versions)
+        records.append(record)
+    return records
+
+
+async def desk_shipped(
+    gw: Gateway, _window: Window, now: datetime, options: dict[str, Any]
+) -> dict[str, Any]:
+    """What shipped over ``lookback_days``: releases the Desk saw merge, and items closed done.
+
+    One ``repo`` record per repository released (newest version, its release PR, how many releases,
+    the items they shipped, the deploy ticket, and ``live``/``behind``/``not-deployed`` against what
+    lotor runs), then one ``item`` record per item closed done in the period. If the container list
+    fails, the repo records carry no deploy status; tasks are withheld when flagged.
+    """
+    opts = DeskShippedOptions(**options)
+    section = _section("desk_shipped")
+    start = now - timedelta(days=opts.lookback_days)
+    section["stats"]["since"] = start.astimezone(UTC).isoformat()
+    released = await _desk_read(gw, section, opts.backend, "desk_release", {"all": True})
+    repos: list[dict[str, Any]] = []
+    if released is not None:
+        leases = _merged_leases(released[0], start)
+        running = (
+            await _lotor_versions(gw, section, opts.podman_backend)
+            if leases and opts.podman_backend
+            else None
+        )
+        repos = _shipped_repos(leases, running)
+        section["stats"].update(releases=len(leases), repos_released=len(repos))
+        if running is not None:
+            statuses = [r["status"] for r in repos]
+            section["stats"].update(
+                live=statuses.count("live"),
+                behind=statuses.count("behind"),
+                not_deployed=statuses.count("not-deployed"),
+            )
+    section["records"].extend(repos)
+    done = await _desk_read(
+        gw,
+        section,
+        opts.backend,
+        "desk_list",
+        {"filters": {"state": ["done"], "limit": DESK_DONE_PAGE}},
+    )
+    if done is not None:
+        items, flagged = done
+        items = [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+        closed = [
+            i for i in items if (t := _desk_time(i.get("closed_at"))) is not None and t >= start
+        ]
+        closed.sort(key=lambda i: i["closed_at"], reverse=True)
+        section["stats"].update(
+            done=len(closed),
+            listed=min(len(closed), MAX_DESK_RECORDS),
+            # A full page may have cut off older items that closed in the period.
+            page_full=len(items) >= DESK_DONE_PAGE,
+            flagged=flagged,
+        )
+        section["records"].extend(
+            {"part": "done", **_desk_item(i, opts.desk_url, flagged)}
+            for i in closed[:MAX_DESK_RECORDS]
+        )
+    return _finish(section)
+
+
 # --- Source readers ------------------------------------------------------
 #
 # Plain reads with no "is anyone waiting" judgement: what the user sent, said,
@@ -1872,6 +2130,8 @@ CollectorName = Literal[
     "nagios_health",
     "ashigaru_issue",
     "crunchtools_releases",
+    "desk_inbox",
+    "desk_shipped",
     "gmail_search",
     "slack_search",
     "docs_search",
@@ -1889,6 +2149,8 @@ COLLECTORS: dict[str, Collector] = {
     "nagios_health": nagios_health,
     "ashigaru_issue": ashigaru_issue,
     "crunchtools_releases": crunchtools_releases,
+    "desk_inbox": desk_inbox,
+    "desk_shipped": desk_shipped,
     "gmail_search": gmail_search,
     "slack_search": slack_search,
     "docs_search": docs_search,
@@ -1904,6 +2166,8 @@ OPTION_MODELS: dict[str, type[BaseModel]] = {
     "nagios_health": NagiosOptions,
     "ashigaru_issue": AshigaruOptions,
     "crunchtools_releases": ReleasesOptions,
+    "desk_inbox": DeskOptions,
+    "desk_shipped": DeskShippedOptions,
     "gmail_search": GmailSearchOptions,
     "slack_search": SlackSearchOptions,
     "docs_search": DocsSearchOptions,
