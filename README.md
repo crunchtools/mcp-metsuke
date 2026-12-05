@@ -137,6 +137,8 @@ flags are stored as metadata only, with their text withheld.
 | `slack_search` | Every Slack message a search query matches (`from:me after:{date}`), paged 20 at a time, authors resolved to names, permalink as link |
 | `docs_search` | Google Docs modified since the window start (workspace-mcp `search_drive_files`, newest first), with a `docs.google.com/document/d/{id}/edit` link |
 | `workboard_objectives` | The user's WorkBoard objectives, each followed by its key results: name, progress, status, owner |
+| `desk_inbox` | What waits on the user at the Ashigaru Desk: every NEEDS YOU row (why, item, seat, PR, age, escalated), then each item intake holds in triage, with Desk and PR links; free text withheld when flagged |
+| `desk_shipped` | What shipped over a lookback: one record per repo whose release the Desk saw merge (newest version, release PR, items shipped, deploy ticket, `live`/`behind`/`not-deployed` against lotor), then each item closed done |
 
 ### Collector options
 
@@ -197,6 +199,11 @@ window: from that hour on the previous weekday until the run.
 | | `max_docs` | | 50 | 1-100 |
 | | `link_template` | | `https://docs.google.com/document/d/{id}/edit` | ≤200 chars |
 | `workboard_objectives` | `backend` | | `workboard` | needs `workboard_get_my_objectives_tool` allowed |
+| `desk_inbox` | `backend` | | `ashigaru` | the Desk's hosted MCP; needs `desk_status` and `desk_list` allowed |
+| | `desk_url` | | `https://ashigaru.crunchtools.com` | ≤200 chars, item links are `{desk_url}/ui/items/{id}` |
+| `desk_shipped` | `backend` / `desk_url` | | as `desk_inbox` | also needs `desk_release` allowed |
+| | `lookback_days` | | 7 | 1-30 |
+| | `podman_backend` | | `podman` | null skips the deploy-status join |
 | | `objective_ids` | | auto-discovered | 1-25 positive ids |
 
 Collectors are code in `sweep/collectors.py`, not configuration: a definition

@@ -8,6 +8,14 @@ Entries prior to 2026-09-19 are back-filled from GitHub Release notes (RT #1484)
 
 ## [Unreleased]
 
+### Added
+
+- `desk_inbox` and `desk_shipped` sweep collectors read the Ashigaru Desk's hosted MCP, so the weekend report's inbox and shipped sections work again now that Ashigaru keeps no GitHub record issues (a2383).
+
+### Deprecated
+
+- `ashigaru_issue` and `crunchtools_releases` read record issues Ashigaru no longer writes. They stay registered so a stored definition naming them still validates; remove them once no definition does (a2383).
+
 ### Changed
 
 - ci.yml's `gate` job gains `id-token: write`, so sdlc's scott-rules check can ask the Ashigaru Desk whether Scott approved a fenced rule change (a2271).

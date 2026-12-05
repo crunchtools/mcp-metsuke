@@ -425,3 +425,181 @@ class TestCrunchtoolsReleases:
         repo = next(r for r in section["records"] if r["kind"] == "repo")
         assert "status" not in repo
         assert section["status"] == "partial"
+
+
+# Trimmed from the Desk's own `status` and `release --all` of 2026-12-05, re-dated into NOW's week.
+BOARD = {
+    "busy": [],
+    "free": [],
+    "missing": [],
+    "summary": {},
+    "needs_you": [
+        {"why": "question", "work": "a2290", "seat": "Exedore 1 - Max", "mode": "manual",
+         "state": "working", "text": "Send the digest to both inboxes?", "task": "ROTV mailer",
+         "since": "2026-10-24T12:00:00Z", "pr": None, "size": 3, "escalated": False},
+        {"why": "outsider", "work": None, "seat": None, "mode": None, "state": None,
+         "text": "crunchtools/memory#2 by marrusl", "pr": "crunchtools/memory#2"},
+        {"why": "blocked", "work": "a2301", "seat": None, "mode": "auto", "state": "blocked",
+         "text": "Needs a Desk read token", "task": "Weekend report", "blocked_on": "scott",
+         "since": "2026-10-23T08:00:00Z", "pr": "crunchtools/mcp-metsuke#124", "size": 3,
+         "escalated": True},
+    ],
+    "prime": [{"why": "unlinked", "work": "a2299", "mode": "auto", "state": "working",
+               "text": "Prime's own row"}],
+}  # fmt: skip
+
+
+def _item(item_id: str, state: str, closed: str | None = None, **extra: Any) -> dict[str, Any]:
+    return {"id": item_id, "kind": "story", "task": f"task of {item_id}", "repo": "crunchtools/r",
+            "mode": "auto", "state": state, "size": 2, "created_at": "2026-10-01T00:00:00Z",
+            "updated_at": closed or "2026-10-24T00:00:00Z", "closed_at": closed,
+            **extra}  # fmt: skip
+
+
+def _lease(
+    repo: str, version: str, ended: str | None, why: str | None = "merged", **extra: Any
+) -> dict[str, Any]:
+    return {"id": 1, "repo": repo, "version": version,
+            "item": "a2200", "started_at": "2026-10-20T00:00:00Z", "started_by": "Josui Prime",
+            "ended_at": ended, "ended_why": why if ended else None,
+            "pr": f"{repo}#{version.replace('.', '')}", "children": [], **extra}  # fmt: skip
+
+
+LEASES = [
+    _lease("crunchtools/mcp-workboard", "0.15.0", "2026-10-24T10:00:00Z",
+           children=["a2210", "a2211"], deploy="RT#1700"),
+    _lease("crunchtools/mcp-workboard", "0.14.0", "2026-10-21T10:00:00Z", children=["a2205"]),
+    _lease("crunchtools/mcp-github", "1.6.0", "2026-10-22T10:00:00Z"),
+    _lease("crunchtools/tig", "2.0.0", "2026-10-23T10:00:00Z"),
+    # Closed unmerged, still in flight, and older than the week: none of them shipped this week.
+    _lease("crunchtools/trentina", "1.24.0", "2026-10-24T09:00:00Z", why="closed"),
+    _lease("crunchtools/trentina", "1.25.0", None),
+    _lease("crunchtools/trentina", "1.23.0", "2026-10-10T10:00:00Z"),
+]  # fmt: skip
+
+DONE = [
+    _item("a2230", "done", "2026-10-24T20:00:00Z", pr="crunchtools/r#5"),
+    _item("a2229", "done", "2026-10-19T20:00:00Z"),
+    _item("a2100", "done", "2026-10-02T20:00:00Z"),
+]
+
+
+def _desk(**answers: Any) -> Gateway:
+    """A gateway answering each tool with its result, as JSON unless already a GatewayResult."""
+    return Gateway({t: a if isinstance(a, GatewayResult) else GatewayResult(text=json.dumps(a))
+                    for t, a in answers.items()})  # fmt: skip
+
+
+class TestDeskInbox:
+    STEP: ClassVar[dict[str, Any]] = {"section": "inbox", "collector": "desk_inbox"}
+
+    def test_needs_you_then_what_triage_holds(self) -> None:
+        held = [_item("a2384", "triage"), _item("a2385", "triage")]
+        gw = _desk(desk_status=BOARD, desk_list=held)
+        section = _sweep(self.STEP, gw)
+        assert section["status"] == "ok"
+        assert [c[:2] for c in gw.calls] == [("ashigaru", "desk_status"), ("ashigaru", "desk_list")]
+        assert gw.calls[1][2] == {"filters": {"state": ["triage"], "limit": 100}}
+        assert (section["stats"]["needs_you"], section["stats"]["triage"]) == (3, 2)
+        question, outsider, blocked = section["records"][:3]
+        assert question["why"] == "question"
+        assert question["url"] == "https://ashigaru.crunchtools.com/ui/items/a2290"
+        assert question["text"] == "Send the digest to both inboxes?"
+        assert outsider["url"] is None
+        assert outsider["pr_url"] == "https://github.com/crunchtools/memory/pull/2"
+        assert blocked["escalated"]
+        assert blocked["blocked_on"] == "scott"
+        # PRIME IS HANDLING is Prime's, not the user's.
+        assert all(r.get("work") != "a2299" for r in section["records"])
+        triage = section["records"][3:]
+        assert [r["id"] for r in triage] == ["a2384", "a2385"]
+        assert {r["part"] for r in triage} == {"triage"}
+        assert triage[0]["task"] == "task of a2384"
+
+    def test_flagged_board_withholds_free_text_only(self) -> None:
+        gw = _desk(desk_status=GatewayResult(text=json.dumps(BOARD), flagged=True), desk_list=[])
+        section = _sweep(self.STEP, gw)
+        assert section["stats"]["flagged"]
+        assert all(r["text"] is None and r["task"] is None for r in section["records"])
+        assert section["records"][0]["work"] == "a2290"
+
+    def test_a_wrapped_list_result_is_unwrapped(self) -> None:
+        gw = _desk(desk_status=BOARD, desk_list={"result": [_item("a2384", "triage")]})
+        assert _sweep(self.STEP, gw)["stats"]["triage"] == 1
+
+    def test_desk_unreachable_is_an_error_section(self) -> None:
+        down = GatewayResult(text="", error="unknown tool ashigaru__desk_status")
+        gw = _desk(desk_status=down, desk_list=GatewayResult(text="", error="unknown tool"))
+        section = _sweep(self.STEP, gw)
+        assert section["status"] == "error"
+        assert section["errors"][0] == "desk_status: unknown tool ashigaru__desk_status"
+
+
+class TestDeskShipped:
+    STEP: ClassVar[dict[str, Any]] = {"section": "shipped", "collector": "desk_shipped"}
+
+    def test_releases_merged_this_week_joined_with_lotor_then_done_items(self) -> None:
+        gw = _desk(desk_release=LEASES, container_list_tool=CONTAINERS, desk_list=DONE)
+        section = _sweep(self.STEP, gw)
+        assert section["status"] == "ok"
+        assert gw.calls[0][2] == {"all": True}
+        assert gw.calls[2][2] == {"filters": {"state": ["done"], "limit": 1000}}
+        repos = {r["repo"]: r for r in section["records"] if r.get("kind") == "repo"}
+        assert set(repos) == {
+            "crunchtools/mcp-workboard",
+            "crunchtools/mcp-github",
+            "crunchtools/tig",
+        }
+        workboard = repos["crunchtools/mcp-workboard"]
+        assert (workboard["newest"], workboard["releases"]) == ("0.15.0", 2)
+        assert workboard["ships"] == ["a2205", "a2210", "a2211"]
+        assert workboard["deploy"] == "RT#1700"
+        assert workboard["url"] == "https://github.com/crunchtools/mcp-workboard/pull/0150"
+        assert workboard["status"] == "behind"
+        assert repos["crunchtools/mcp-github"]["status"] == "live"
+        assert repos["crunchtools/tig"]["status"] == "not-deployed"
+        stats = section["stats"]
+        assert (stats["releases"], stats["repos_released"]) == (4, 3)
+        assert (stats["live"], stats["behind"], stats["not_deployed"]) == (1, 1, 1)
+        done = [r for r in section["records"] if r["part"] == "done"]
+        assert [r["id"] for r in done] == ["a2230", "a2229"]
+        assert done[0]["pr_url"] == "https://github.com/crunchtools/r/pull/5"
+        assert (stats["done"], stats["page_full"]) == (2, False)
+
+    def test_podman_failure_drops_only_the_deploy_status(self) -> None:
+        gw = _desk(
+            desk_release=LEASES,
+            container_list_tool=GatewayResult(text="", error="timeout"),
+            desk_list=DONE,
+        )
+        section = _sweep(self.STEP, gw)
+        assert section["status"] == "partial"
+        assert all("status" not in r for r in section["records"] if r.get("kind") == "repo")
+        assert section["stats"]["done"] == 2
+
+    def test_no_podman_backend_skips_the_join(self) -> None:
+        step = {**self.STEP, "options": {"podman_backend": None, "lookback_days": 30}}
+        gw = _desk(desk_release=LEASES, desk_list=DONE)
+        section = _sweep(step, gw)
+        assert [c[1] for c in gw.calls] == ["desk_release", "desk_list"]
+        assert section["stats"]["releases"] == 5
+        assert section["stats"]["done"] == 3
+
+    def test_flagged_list_withholds_tasks(self) -> None:
+        gw = _desk(
+            desk_release=[],
+            desk_list=GatewayResult(text=json.dumps(DONE), flagged=True),
+        )
+        section = _sweep(self.STEP, gw)
+        done = [r for r in section["records"] if r["part"] == "done"]
+        assert done
+        assert all(r["task"] is None for r in done)
+        # No release this week: lotor is not asked.
+        assert "container_list_tool" not in [c[1] for c in gw.calls]
+
+    def test_unparseable_releases_still_lists_done_items(self) -> None:
+        gw = _desk(desk_release=GatewayResult(text="<html>"), desk_list=DONE)
+        section = _sweep(self.STEP, gw)
+        assert section["status"] == "partial"
+        assert "html" not in section["errors"][0]
+        assert section["stats"]["done"] == 2
