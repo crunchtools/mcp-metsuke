@@ -8,6 +8,8 @@ Entries prior to 2026-09-19 are back-filled from GitHub Release notes (RT #1484)
 
 ## [Unreleased]
 
+## [3.9.0] - 2026-12-05
+
 ### Added
 
 - `desk_inbox` and `desk_shipped` sweep collectors read the Ashigaru Desk's hosted MCP, so the weekend report's inbox and shipped sections work again now that Ashigaru keeps no GitHub record issues (a2383).
